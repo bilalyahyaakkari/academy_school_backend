@@ -25,6 +25,17 @@ export const changePasswordSchema = z.object({
 });
 export type ChangePasswordDto = z.infer<typeof changePasswordSchema>;
 
+/** First month for a student who starts mid-month. */
+export const firstMonthSchema = z.object({
+  mode: z.enum(["FULL", "PRORATED", "MANUAL"]),
+  /** The approved amount (required unless FULL). */
+  amount: z.number().min(0).max(1_000_000).optional(),
+}).refine((f) => f.mode === "FULL" || f.amount !== undefined, {
+  message: "Enter the first month's amount",
+  path: ["amount"],
+});
+export type FirstMonthDto = z.infer<typeof firstMonthSchema>;
+
 export const studentSchema = z.object({
   fullName: z.string().min(2).max(120),
   dateOfBirth: isoDate,
@@ -36,6 +47,10 @@ export const studentSchema = z.object({
   // Per-student override of the group's monthly fee. Null/omitted = inherit.
   monthlyFee: z.number().min(0).max(1_000_000).nullable().optional(),
   notes: optionalString,
+  /** YYYY-MM-DD the student starts training (default: today). */
+  trainingStartDate: isoDate.optional(),
+  /** Create only: how to bill the first month when starting mid-month. */
+  firstMonth: firstMonthSchema.optional(),
 });
 export type StudentDto = z.infer<typeof studentSchema>;
 
@@ -237,5 +252,54 @@ export const trialConvertSchema = z.object({
   groupId: z.string().uuid().nullable().optional(),
   phoneNumber: optionalString,
   monthlyFee: z.number().min(0).max(1_000_000).nullable().optional(),
+  trainingStartDate: isoDate.optional(),
+  firstMonth: firstMonthSchema.optional(),
 });
 export type TrialConvertDto = z.infer<typeof trialConvertSchema>;
+
+// ---------- Attendance: reschedule one session, guests ----------
+
+const hm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM");
+
+export const attendanceRescheduleSchema = z.object({
+  groupId: z.string().uuid(),
+  /** The session's original day (YYYY-MM-DD). */
+  date: isoDate,
+  newDate: isoDate,
+  startTime: hm,
+  endTime: hm,
+});
+export type AttendanceRescheduleDto = z.infer<typeof attendanceRescheduleSchema>;
+
+export const attendanceGuestSchema = z.object({
+  groupId: z.string().uuid(),
+  /** The session's original day (YYYY-MM-DD). */
+  date: isoDate,
+  studentId: z.string().uuid(),
+});
+export type AttendanceGuestDto = z.infer<typeof attendanceGuestSchema>;
+
+// ---------- Supplier orders (uniforms) ----------
+
+export const supplierOrderPreviewSchema = z.object({
+  uniformIds: z.array(z.string().uuid()).min(1).max(1000),
+});
+export type SupplierOrderPreviewDto = z.infer<typeof supplierOrderPreviewSchema>;
+
+export const supplierOrderCreateSchema = z.object({
+  uniformIds: z.array(z.string().uuid()).min(1).max(1000),
+  notes: optionalString,
+  /** Order requests that are already in an open order anyway. */
+  allowReorder: z.boolean().optional(),
+});
+export type SupplierOrderCreateDto = z.infer<typeof supplierOrderCreateSchema>;
+
+export const supplierReceiptSchema = z.object({
+  receivedAt: isoDate.optional(),
+  note: optionalString,
+  lines: z
+    .array(z.object({ size: z.string().trim().min(1).max(20), quantity: z.number().int().min(0).max(10_000) }))
+    .min(1)
+    .max(100),
+});
+export type SupplierReceiptDto = z.infer<typeof supplierReceiptSchema>;

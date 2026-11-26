@@ -62,6 +62,7 @@ export class UniformsService {
         student: {
           select: { id: true, fullName: true, phoneNumber: true, archived: true },
         },
+        supplierOrder: { select: { id: true, number: true, status: true } },
       },
     });
     return serialize(uniforms);

@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { currentOrFutureMonthWhere } from "../common/dates";
+import { monthBounds, slotsOn, ymd } from "../common/schedule";
 
 export type InvoicePrice = { amount: number; discount: number };
 
@@ -123,6 +124,8 @@ export class FeeService {
       where: {
         status: "UNPAID",
         paidAmount: 0,
+        // An amount the admin fixed (e.g. a prorated first month) is final.
+        locked: false,
         ...currentOrFutureMonthWhere(),
         ...(ids ? { studentId: { in: ids } } : {}),
       },
@@ -156,5 +159,49 @@ export class FeeService {
       }
     }
     return changed;
+  }
+
+  /**
+   * The days a group actually trains in a month, each session counted once:
+   * weekly-slot days (one session per group per day), minus cancelled ones,
+   * with a rescheduled session counted on its real date (so it can move into
+   * or out of the month), plus any extra checklist that exists.
+   */
+  async monthOccurrences(groupId: string, year: number, month: number): Promise<string[]> {
+    const group = await this.prisma.group.findUnique({
+      where: { id: groupId },
+      select: { schedule: true },
+    });
+    if (!group) return [];
+    const { first, last, next } = monthBounds(year, month);
+    const sessions = await this.prisma.attendanceSession.findMany({
+      where: {
+        groupId,
+        OR: [{ date: { gte: first, lt: next } }, { movedToDate: { gte: first, lt: next } }],
+      },
+      select: { date: true, movedToDate: true, cancelled: true },
+    });
+    const byDate = new Map(sessions.map((s) => [ymd(s.date), s]));
+    const inMonth = (d: Date) => d >= first && d < next;
+    const out: string[] = [];
+    const counted = new Set<string>();
+
+    for (let d = new Date(first); d <= last; d = new Date(d.getTime() + 86_400_000)) {
+      if (slotsOn(group.schedule, d).length === 0) continue;
+      const key = ymd(d);
+      counted.add(key);
+      const s = byDate.get(key);
+      if (s?.cancelled) continue;
+      const actual = s?.movedToDate ?? d;
+      if (inMonth(actual)) out.push(ymd(actual));
+    }
+    // Sessions not on a weekly-slot day of this month: extra checklists, or
+    // sessions moved in from another month.
+    for (const s of sessions) {
+      if (counted.has(ymd(s.date)) || s.cancelled) continue;
+      const actual = s.movedToDate ?? s.date;
+      if (inMonth(actual)) out.push(ymd(actual));
+    }
+    return out.sort();
   }
 }

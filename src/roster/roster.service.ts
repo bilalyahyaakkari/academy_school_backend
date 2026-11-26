@@ -340,10 +340,27 @@ export class RosterService {
   /** New student → they're part of the current month from day one. */
   async enrollCurrentMonth(studentId: string, groupId: string | null) {
     const { year, month } = currentMonth();
+    await this.enrollMonth(studentId, groupId, year, month);
+  }
+
+  /** Student joins a given month (seeding that month first — see ensureSeeded). */
+  async enrollMonth(studentId: string, groupId: string | null, year: number, month: number) {
+    const cur = currentMonth();
     // Seed the month BEFORE adding this one row — see ensureSeeded.
-    await this.ensureSeeded(year, month);
+    await this.ensureSeeded(year, month, {
+      force: ordinal(year, month) > ordinal(cur.year, cur.month),
+    });
+    // Later months that already have a roster were carried over before this
+    // student existed — they continue there too (otherwise they'd silently
+    // drop out of, and not be invoiced for, a month opened early).
+    const later = (
+      await this.prisma.enrollment.groupBy({ by: ["year", "month"] })
+    ).filter((m) => ordinal(m.year, m.month) > ordinal(year, month));
     await this.prisma.enrollment.createMany({
-      data: [{ studentId, year, month, groupId }],
+      data: [
+        { studentId, year, month, groupId },
+        ...later.map((m) => ({ studentId, year: m.year, month: m.month, groupId })),
+      ],
       skipDuplicates: true,
     });
   }

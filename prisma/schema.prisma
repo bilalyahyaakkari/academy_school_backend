@@ -49,26 +49,29 @@ model Group {
 }
 
 model Student {
-  id          String    @id @default(uuid())
-  fullName    String
-  dateOfBirth DateTime  @db.Date
-  address     String?
-  school      String?
-  phoneNumber String?
-  groupId     String?
-  isActive    Boolean   @default(true)
+  id                String    @id @default(uuid())
+  fullName          String
+  dateOfBirth       DateTime  @db.Date
+  address           String?
+  school            String?
+  phoneNumber       String?
+  groupId           String?
+  isActive          Boolean   @default(true)
   // Archived = the student has left. They are hidden from the default students
   // list and are no longer carried forward into NEW monthly rosters, but every
   // month they were already enrolled in keeps them (see Enrollment).
   // Reversible — set archived=false to restore.
-  archived    Boolean   @default(false)
-  archivedAt  DateTime?
+  archived          Boolean   @default(false)
+  archivedAt        DateTime?
   // Per-student fee override. Null = inherit from group, or fall back to Settings.defaultFee.
-  monthlyFee  Decimal?  @db.Decimal(10, 2)
-  notes       String?
+  monthlyFee        Decimal?  @db.Decimal(10, 2)
+  notes             String?
   /// Siblings share the same familyId (any id; null = no linked siblings).
   /// Used for the sibling discount and one reminder per family.
-  familyId    String?
+  familyId          String?
+  /// Day the student started training (sets the month they join and the
+  /// first-month fee). Null for students created before this existed.
+  trainingStartDate DateTime? @db.Date
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -106,10 +109,14 @@ model Uniform {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  student      Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  transactions Transaction[]
+  student         Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  transactions    Transaction[]
+  /// The supplier order this request was last ordered in (null = not ordered).
+  supplierOrderId String?
+  supplierOrder   SupplierOrder? @relation(fields: [supplierOrderId], references: [id], onDelete: SetNull)
 
   @@index([studentId])
+  @@index([supplierOrderId])
   @@index([isPaid])
   @@index([isReceived])
 }
@@ -134,6 +141,10 @@ model Payment {
   amount        Decimal        @db.Decimal(10, 2)
   /// Sibling discount already taken off `amount` (0 = none). For display.
   discount      Decimal        @default(0) @db.Decimal(10, 2)
+  /// Amount fixed by the admin (e.g. a prorated first month): never re-priced
+  /// automatically. `pricingNote` says how it was worked out.
+  locked        Boolean        @default(false)
+  pricingNote   String?
   status        PaymentStatus  @default(UNPAID)
   paidAmount    Decimal        @default(0) @db.Decimal(10, 2)
   paymentDate   DateTime?      @db.Date
@@ -185,22 +196,33 @@ model Enrollment {
 
 /// One checklist: a single group on a single day.
 model AttendanceSession {
-  id           String   @id @default(uuid())
-  groupId      String
-  date         DateTime @db.Date
-  notes        String?
+  id            String    @id @default(uuid())
+  groupId       String
+  date          DateTime  @db.Date
+  notes         String?
   /// Cancelled (rain, holiday…): kept for the record, never counted as an
   /// absence or in attendance rates.
-  cancelled    Boolean  @default(false)
-  cancelReason String?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  cancelled     Boolean   @default(false)
+  cancelReason  String?
+  /// Rescheduled (this one session only; the weekly schedule is untouched).
+  /// `date` stays the original day — the session's identity — and these say
+  /// when it actually happens. Null = on its original day / regular times.
+  movedToDate   DateTime? @db.Date
+  startTime     String?
+  endTime       String?
+  /// The regular times at the moment it was rescheduled (for "old → new").
+  originalStart String?
+  originalEnd   String?
+  rescheduledAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   group   Group              @relation(fields: [groupId], references: [id], onDelete: Cascade)
   records AttendanceRecord[]
 
   @@unique([groupId, date])
   @@index([date])
+  @@index([movedToDate])
 }
 
 model AttendanceRecord {
@@ -208,6 +230,9 @@ model AttendanceRecord {
   sessionId String
   studentId String
   present   Boolean @default(false)
+  /// A player from another group joining this one session only. Doesn't touch
+  /// their group, monthly roster or invoices.
+  isGuest   Boolean @default(false)
 
   session AttendanceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   student Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
@@ -307,4 +332,63 @@ model Trial {
 
   @@index([trialDate])
   @@index([status])
+}
+
+// ---------- Supplier orders (uniforms) ----------
+
+enum SupplierOrderStatus {
+  DRAFT
+  ORDERED
+}
+
+/// An order placed with the uniform supplier, built from students' requests.
+/// Lines are a snapshot of what was ordered (they don't change if a request is
+/// edited later). Receiving is tracked in SupplierReceipt — separate from
+/// "handed to the player" (Uniform.isReceived) and from payments.
+model SupplierOrder {
+  id        String              @id @default(uuid())
+  number    Int                 @unique @default(autoincrement())
+  status    SupplierOrderStatus @default(DRAFT)
+  notes     String?
+  orderedAt DateTime?
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+
+  lines    SupplierOrderLine[]
+  receipts SupplierReceipt[]
+  uniforms Uniform[]
+}
+
+model SupplierOrderLine {
+  id       String @id @default(uuid())
+  orderId  String
+  size     String @db.VarChar(20)
+  quantity Int
+
+  order SupplierOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, size])
+}
+
+/// One delivery batch from the supplier (orders can arrive in several).
+model SupplierReceipt {
+  id         String   @id @default(uuid())
+  orderId    String
+  receivedAt DateTime @db.Date
+  note       String?
+  createdAt  DateTime @default(now())
+
+  order SupplierOrder         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  lines SupplierReceiptLine[]
+
+  @@index([orderId])
+}
+
+model SupplierReceiptLine {
+  id        String @id @default(uuid())
+  receiptId String
+  size      String @db.VarChar(20)
+  quantity  Int
+
+  receipt SupplierReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
 }

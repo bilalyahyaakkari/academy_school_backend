@@ -5,6 +5,8 @@ import { serialize } from "../common/serialize";
 import type { StudentDto, ImportStudentsDto, BulkDeleteDto } from "../common/schemas";
 import type { Prisma } from "@prisma/client";
 import { FeeService } from "../billing/fee.service";
+import { currentMonth, ordinal, todayDate } from "../common/dates";
+import { toDateOnly, ymd } from "../common/schedule";
 import { randomUUID } from "node:crypto";
 import { normalizeArabic } from "../common/arabic";
 
@@ -249,6 +251,14 @@ export class StudentsService {
   }
 
   async create(dto: StudentDto) {
+    // The month they join: the month they start in — or the current month if
+    // the start date is in the past (a roster can't be back-dated).
+    const start = dto.trainingStartDate ? toDateOnly(dto.trainingStartDate) : todayDate();
+    const cur = currentMonth();
+    const startYm = { year: start.getUTCFullYear(), month: start.getUTCMonth() + 1 };
+    const joinYm =
+      ordinal(startYm.year, startYm.month) >= ordinal(cur.year, cur.month) ? startYm : cur;
+
     const student = await this.prisma.student.create({
       data: {
         fullName: dto.fullName,
@@ -260,11 +270,98 @@ export class StudentsService {
         isActive: true,
         monthlyFee: dto.monthlyFee ?? null,
         notes: dto.notes ?? null,
+        trainingStartDate: start,
       },
     });
-    // A new student joins the month they were added in.
-    await this.roster.enrollCurrentMonth(student.id, student.groupId);
+    await this.roster.enrollMonth(student.id, student.groupId, joinYm.year, joinYm.month);
+
+    // Started mid-month with a prorated / manual first-month amount: create
+    // that month's invoice now, locked, so it's never re-priced automatically.
+    // FULL (or a start in a past month) → the normal invoice run bills it.
+    const fm = dto.firstMonth;
+    const startsInJoinMonth = startYm.year === joinYm.year && startYm.month === joinYm.month;
+    if (fm && fm.mode !== "FULL" && fm.amount !== undefined && startsInJoinMonth) {
+      let pricingNote = "Manual first-month amount";
+      if (fm.mode === "PRORATED") {
+        const q = await this.firstMonthQuote({
+          startDate: ymd(start),
+          groupId: student.groupId ?? undefined,
+          monthlyFee: dto.monthlyFee ?? undefined,
+          studentId: student.id,
+        });
+        pricingNote = `First month: ${q.monthlyFee} × ${q.remaining}/${q.total} sessions`;
+      }
+      await this.prisma.payment.upsert({
+        where: {
+          studentId_month_year: { studentId: student.id, month: joinYm.month, year: joinYm.year },
+        },
+        create: {
+          studentId: student.id,
+          year: joinYm.year,
+          month: joinYm.month,
+          amount: fm.amount,
+          locked: true,
+          pricingNote,
+          status: fm.amount <= 0 ? "PAID" : "UNPAID",
+        },
+        update: {},
+      });
+    }
     return serialize(student);
+  }
+
+  /**
+   * Suggested first-month fee for a student starting on `startDate`:
+   *   fee × sessions left (from the start date to month end) ÷ sessions that month
+   * `fee` is the student's monthly price under the normal rules (override >
+   * group > default; the sibling discount applied once, for an existing
+   * student). Sessions: the group's real training days — cancelled ones
+   * excluded, a rescheduled one counted once on its actual date. With no
+   * sessions that month there's no suggestion (enter the amount by hand).
+   */
+  async firstMonthQuote(opts: {
+    startDate: string;
+    groupId?: string;
+    monthlyFee?: number;
+    studentId?: string;
+  }) {
+    const start = toDateOnly(opts.startDate);
+    const year = start.getUTCFullYear();
+    const month = start.getUTCMonth() + 1;
+
+    let monthlyFee: number;
+    if (opts.studentId) {
+      const priced = await this.fees.priceMonth(year, month, [opts.studentId]);
+      monthlyFee = priced.get(opts.studentId)?.amount ?? 0;
+    } else if (opts.monthlyFee !== undefined) {
+      monthlyFee = opts.monthlyFee;
+    } else {
+      const [group, settings] = await Promise.all([
+        opts.groupId
+          ? this.prisma.group.findUnique({ where: { id: opts.groupId }, select: { monthlyFee: true } })
+          : null,
+        this.prisma.settings.findUnique({ where: { id: "singleton" }, select: { defaultFee: true } }),
+      ]);
+      monthlyFee = group ? Number(group.monthlyFee) : Number(settings?.defaultFee ?? 0);
+    }
+
+    const sessions = opts.groupId ? await this.fees.monthOccurrences(opts.groupId, year, month) : [];
+    const startKey = ymd(start);
+    const remaining = sessions.filter((d) => d >= startKey).length;
+    const total = sessions.length;
+    const suggested = total > 0 ? Math.round(((monthlyFee * remaining) / total) * 100) / 100 : null;
+    return serialize({
+      startDate: start,
+      year,
+      month,
+      monthlyFee,
+      total,
+      remaining,
+      suggested,
+      /** Starting after the first session of the month. */
+      midMonth: total > 0 && remaining < total,
+      sessions,
+    });
   }
 
   async update(id: string, dto: StudentDto) {
@@ -282,6 +379,7 @@ export class StudentsService {
         groupId: dto.groupId ?? null,
         monthlyFee: dto.monthlyFee ?? null,
         notes: dto.notes ?? null,
+        ...(dto.trainingStartDate ? { trainingStartDate: toDateOnly(dto.trainingStartDate) } : {}),
       },
       include: { group: { select: { monthlyFee: true } } },
     });

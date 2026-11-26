@@ -16,6 +16,10 @@ import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { MonthPipe, OptionalDatePipe, YearPipe } from "../common/pipes";
 import {
+  attendanceGuestSchema,
+  attendanceRescheduleSchema,
+  type AttendanceGuestDto,
+  type AttendanceRescheduleDto,
   attendanceCancelSchema,
   type AttendanceCancelDto,
   attendanceDaySaveSchema,
@@ -75,6 +79,54 @@ export class AttendanceController {
   @Put("day")
   saveDay(@Body(new ZodValidationPipe(attendanceDaySaveSchema)) body: AttendanceDaySaveDto) {
     return this.attendance.saveDay(body);
+  }
+
+  /** Sessions happening on a date, in time order (incl. moved/postponed). */
+  @Get("agenda")
+  agenda(@Query("date", new OptionalDatePipe("date")) date?: string) {
+    if (!date) throw new BadRequestException("date is required");
+    return this.attendance.agenda(date);
+  }
+
+  /** Check a reschedule before confirming (current time, clashes, what moves). */
+  @Post("reschedule/preview")
+  reschedulePreview(@Body(new ZodValidationPipe(attendanceRescheduleSchema)) body: AttendanceRescheduleDto) {
+    return this.attendance.reschedulePreview(body);
+  }
+
+  /** Move this one session (the weekly schedule stays as it is). */
+  @Put("reschedule")
+  reschedule(@Body(new ZodValidationPipe(attendanceRescheduleSchema)) body: AttendanceRescheduleDto) {
+    return this.attendance.reschedule(body);
+  }
+
+  /** Put a rescheduled session back on its original day/times. */
+  @Put("reschedule/clear")
+  clearReschedule(@Body(new ZodValidationPipe(attendanceCancelSchema)) body: AttendanceCancelDto) {
+    return this.attendance.clearReschedule(body.groupId, body.date);
+  }
+
+  /** Players who could join a session as guests. */
+  @Get("guests/candidates")
+  guestCandidates(
+    @Query("groupId", ParseUUIDPipe) groupId: string,
+    @Query("date", new OptionalDatePipe("date")) date?: string,
+  ) {
+    if (!date) throw new BadRequestException("date is required");
+    return this.attendance.guestCandidates(groupId, date);
+  }
+
+  @Post("guests")
+  addGuest(@Body(new ZodValidationPipe(attendanceGuestSchema)) body: AttendanceGuestDto) {
+    return this.attendance.addGuest(body);
+  }
+
+  @Delete("session/:id/guests/:studentId")
+  removeGuest(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Param("studentId", ParseUUIDPipe) studentId: string,
+  ) {
+    return this.attendance.removeGuest(id, studentId);
   }
 
   /** Cancel a group's session on a day (rain, holiday…). */

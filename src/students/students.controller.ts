@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -15,6 +16,7 @@ import {
 import { StudentsService } from "./students.service";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { OptionalDatePipe } from "../common/pipes";
 import {
   studentSchema,
   importStudentsSchema,
@@ -42,6 +44,28 @@ export class StudentsController {
     @Query("archived") archived?: "exclude" | "only" | "include",
   ) {
     return this.students.list({ q, groupId, archived });
+  }
+
+  /** Suggested first-month fee for a mid-month start (see firstMonthQuote). */
+  @Get("first-month-quote")
+  firstMonthQuote(
+    @Query("startDate", new OptionalDatePipe("startDate")) startDate?: string,
+    @Query("groupId") groupId?: string,
+    @Query("monthlyFee") monthlyFee?: string,
+    @Query("studentId") studentId?: string,
+  ) {
+    if (!startDate) throw new BadRequestException("startDate is required");
+    const uuid = /^[0-9a-f-]{36}$/i;
+    const fee = monthlyFee !== undefined && monthlyFee !== "" ? Number(monthlyFee) : undefined;
+    if (fee !== undefined && (!Number.isFinite(fee) || fee < 0)) {
+      throw new BadRequestException("monthlyFee must be a positive number");
+    }
+    return this.students.firstMonthQuote({
+      startDate,
+      groupId: groupId && uuid.test(groupId) ? groupId : undefined,
+      monthlyFee: fee,
+      studentId: studentId && uuid.test(studentId) ? studentId : undefined,
+    });
   }
 
   /** Families page: existing families, same-phone suggestions, all students. */

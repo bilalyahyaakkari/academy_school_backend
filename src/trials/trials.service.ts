@@ -132,6 +132,8 @@ export class TrialsService {
       monthlyFee: dto.monthlyFee ?? null,
       isActive: true,
       notes: trial.notes ?? undefined,
+      trainingStartDate: dto.trainingStartDate,
+      firstMonth: dto.firstMonth,
     });
     const t = await this.prisma.trial.update({
       where: { id },
