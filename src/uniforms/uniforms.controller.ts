@@ -80,6 +80,11 @@ export class UniformsController {
     return this.uniforms.addPayment(id, body);
   }
 
+  @Get(":id/receipt")
+  receipt(@Param("id", ParseUUIDPipe) id: string) {
+    return this.uniforms.receipt(id);
+  }
+
   @Patch(":id/toggle-received")
   toggleReceived(@Param("id", ParseUUIDPipe) id: string) {
     return this.uniforms.toggleReceived(id);

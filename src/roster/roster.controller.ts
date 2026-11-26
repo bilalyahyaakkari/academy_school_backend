@@ -2,7 +2,6 @@ import {
   Body,
   Controller,
   Get,
-  ParseIntPipe,
   Post,
   Query,
   UseGuards,
@@ -10,6 +9,7 @@ import {
 import { RosterService } from "./roster.service";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { MonthPipe, YearPipe } from "../common/pipes";
 import {
   rosterAddSchema,
   rosterRemoveSchema,
@@ -25,16 +25,16 @@ export class RosterController {
 
   @Get()
   getMonth(
-    @Query("year", ParseIntPipe) year: number,
-    @Query("month", ParseIntPipe) month: number,
+    @Query("year", YearPipe) year: number,
+    @Query("month", MonthPipe) month: number,
   ) {
     return this.roster.getMonth(year, month);
   }
 
   @Get("available")
   available(
-    @Query("year", ParseIntPipe) year: number,
-    @Query("month", ParseIntPipe) month: number,
+    @Query("year", YearPipe) year: number,
+    @Query("month", MonthPipe) month: number,
   ) {
     return this.roster.available(year, month);
   }
@@ -50,7 +50,7 @@ export class RosterController {
     @Body(new ZodValidationPipe(rosterMonthSchema)) body: { year: number; month: number },
   ) {
     return this.roster
-      .ensureSeeded(body.year, body.month)
+      .ensureSeeded(body.year, body.month, { force: true })
       .then((created) => ({ created }));
   }
 

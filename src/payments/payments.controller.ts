@@ -1,9 +1,9 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
   Param,
-  ParseIntPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -14,6 +14,7 @@ import {
 import { PaymentsService } from "./payments.service";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { MonthPipe, OptionalDatePipe, YearPipe } from "../common/pipes";
 import {
   generateInvoicesSchema,
   paymentUpdateSchema,
@@ -29,19 +30,24 @@ export class PaymentsController {
 
   @Get("month")
   listForMonth(
-    @Query("year", ParseIntPipe) year: number,
-    @Query("month", ParseIntPipe) month: number,
+    @Query("year", YearPipe) year: number,
+    @Query("month", MonthPipe) month: number,
   ) {
     return this.payments.listForMonth(year, month);
   }
 
   @Get("history")
   history(
-    @Query("from") from?: string,
-    @Query("to") to?: string,
+    @Query("from", new OptionalDatePipe("from")) from?: string,
+    @Query("to", new OptionalDatePipe("to")) to?: string,
     @Query("status") status?: string,
   ) {
     return this.payments.history({ from, to, status });
+  }
+
+  @Get("stats")
+  stats(@Query("year", YearPipe) year: number) {
+    return this.payments.stats(year);
   }
 
   @Get("outstanding")
@@ -57,9 +63,13 @@ export class PaymentsController {
   @Patch(":id/mark-paid")
   markPaid(
     @Param("id", ParseUUIDPipe) id: string,
-    @Query("method") method?: "CASH" | "BANK_TRANSFER" | "OTHER",
+    @Query("method") method?: string,
   ) {
-    return this.payments.markPaid(id, method ?? "CASH");
+    const m = method ?? "CASH";
+    if (m !== "CASH" && m !== "BANK_TRANSFER" && m !== "OTHER") {
+      throw new BadRequestException("method must be CASH, BANK_TRANSFER or OTHER");
+    }
+    return this.payments.markPaid(id, m);
   }
 
   @Post(":id/add-payment")
@@ -68,6 +78,11 @@ export class PaymentsController {
     @Body(new ZodValidationPipe(addPaymentSchema)) body: AddPaymentDto,
   ) {
     return this.payments.addPayment(id, body);
+  }
+
+  @Get(":id/receipt")
+  receipt(@Param("id", ParseUUIDPipe) id: string) {
+    return this.payments.receipt(id);
   }
 
   @Patch(":id/mark-unpaid")

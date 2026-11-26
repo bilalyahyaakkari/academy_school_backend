@@ -44,6 +44,14 @@ export const importStudentsSchema = z.object({
 });
 export type ImportStudentsDto = z.infer<typeof importStudentsSchema>;
 
+export const changeGroupSchema = z.object({
+  groupId: z.string().uuid().nullable(),
+});
+export type ChangeGroupDto = z.infer<typeof changeGroupSchema>;
+
+export const linkSiblingSchema = z.object({ siblingId: z.string().uuid() });
+export type LinkSiblingDto = z.infer<typeof linkSiblingSchema>;
+
 export const bulkDeleteSchema = z.object({
   ids: z.array(z.string().uuid()).min(1).max(2000),
 });
@@ -91,7 +99,8 @@ export const addPaymentSchema = z.object({
   // How much the parent is handing over right now (NOT the cumulative total).
   amount: z.number().positive().max(1_000_000),
   paymentMethod: z.enum(["CASH", "BANK_TRANSFER", "OTHER"]).optional(),
-  notes: optionalString,
+  // undefined = keep the invoice's note; "" = clear it; text = replace it.
+  notes: z.string().max(1000).optional(),
 });
 export type AddPaymentDto = z.infer<typeof addPaymentSchema>;
 
@@ -126,6 +135,17 @@ export const attendanceSessionSchema = z.object({
 });
 export type AttendanceSessionDto = z.infer<typeof attendanceSessionSchema>;
 
+export const attendanceDaySaveSchema = z.object({
+  groupId: z.string().uuid(),
+  /** YYYY-MM-DD */
+  date: isoDate,
+  records: z
+    .array(z.object({ studentId: z.string().uuid(), present: z.boolean() }))
+    .max(2000),
+  notes: optionalString,
+});
+export type AttendanceDaySaveDto = z.infer<typeof attendanceDaySaveSchema>;
+
 export const attendanceSaveSchema = z.object({
   records: z
     .array(
@@ -153,6 +173,7 @@ export type UniformDto = z.infer<typeof uniformSchema>;
 
 export const uniformAddPaymentSchema = z.object({
   amount: z.number().positive().max(1_000_000),
+  paymentMethod: z.enum(["CASH", "BANK_TRANSFER", "OTHER"]).optional(),
 });
 export type UniformAddPaymentDto = z.infer<typeof uniformAddPaymentSchema>;
 
@@ -167,5 +188,48 @@ export const settingsSchema = z.object({
   whatsappCountry: z.string().regex(/^\d{1,4}$/),
   // Custom reminder template. Empty/null = use the built-in default.
   whatsappTemplate: z.string().max(2000).nullable().optional(),
-});
+  whatsappReceiptTemplate: z.string().max(2000).nullable().optional(),
+  siblingDiscountType: z.enum(["NONE", "PERCENT", "FIXED"]).optional(),
+  siblingDiscountValue: z.number().min(0).max(1_000_000).optional(),
+}).refine(
+  (s) => !(s.siblingDiscountType === "PERCENT" && (s.siblingDiscountValue ?? 0) > 100),
+  { message: "A percentage discount can't be more than 100", path: ["siblingDiscountValue"] },
+);
 export type SettingsDto = z.infer<typeof settingsSchema>;
+
+// ---------- Attendance: cancel a session ----------
+
+export const attendanceCancelSchema = z.object({
+  groupId: z.string().uuid(),
+  date: isoDate,
+  reason: optionalString,
+});
+export type AttendanceCancelDto = z.infer<typeof attendanceCancelSchema>;
+
+// ---------- Trials ----------
+
+export const trialSchema = z.object({
+  fullName: z.string().trim().min(2).max(120),
+  phoneNumber: optionalString,
+  dateOfBirth: isoDate.nullable().optional(),
+  groupId: z.string().uuid().nullable().optional(),
+  trialDate: isoDate,
+  status: z.enum(["SCHEDULED", "ATTENDED", "NO_SHOW", "JOINED", "DECLINED"]).optional(),
+  notes: optionalString,
+});
+export type TrialDto = z.infer<typeof trialSchema>;
+
+export const trialStatusSchema = z.object({
+  status: z.enum(["SCHEDULED", "ATTENDED", "NO_SHOW", "DECLINED"]),
+});
+export type TrialStatusDto = z.infer<typeof trialStatusSchema>;
+
+/** Turning a trial into a student: what the student record still needs. */
+export const trialConvertSchema = z.object({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  dateOfBirth: isoDate,
+  groupId: z.string().uuid().nullable().optional(),
+  phoneNumber: optionalString,
+  monthlyFee: z.number().min(0).max(1_000_000).nullable().optional(),
+});
+export type TrialConvertDto = z.infer<typeof trialConvertSchema>;

@@ -9,22 +9,27 @@ import bcrypt from "bcryptjs";
 import { PrismaService } from "../prisma/prisma.service";
 import type { ChangePasswordDto, LoginDto } from "../common/schemas";
 import type { JwtPayload } from "./jwt.strategy";
+import { LoginThrottle } from "./login-throttle";
 
 @Injectable()
 export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
+    private readonly throttle: LoginThrottle,
   ) {}
 
   async login(dto: LoginDto) {
-    const user = await this.prisma.user.findUnique({
-      where: { email: dto.email.toLowerCase() },
-    });
-    if (!user) throw new UnauthorizedException("Invalid email or password");
+    const email = dto.email.trim().toLowerCase();
+    this.throttle.assertAllowed(email);
 
-    const ok = await bcrypt.compare(dto.password, user.passwordHash);
-    if (!ok) throw new UnauthorizedException("Invalid email or password");
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    const ok = user ? await bcrypt.compare(dto.password, user.passwordHash) : false;
+    if (!user || !ok) {
+      this.throttle.recordFailure(email);
+      throw new UnauthorizedException("Invalid email or password");
+    }
+    this.throttle.recordSuccess(email);
 
     const payload: JwtPayload = { sub: user.id, email: user.email };
     const accessToken = await this.jwt.signAsync(payload);

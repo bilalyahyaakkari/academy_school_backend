@@ -2,6 +2,7 @@ import { NestFactory } from "@nestjs/core";
 import { ConfigService } from "@nestjs/config";
 import { AppModule } from "./app.module";
 import { Logger, ValidationPipe } from "@nestjs/common";
+import { PrismaExceptionFilter } from "./common/prisma-exception.filter";
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -31,6 +32,7 @@ async function bootstrap() {
   // Built-in transformer (we use a custom Zod pipe per-route for actual validation,
   // but this handles class-transformer for whatever shapes pass through).
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+  app.useGlobalFilters(new PrismaExceptionFilter());
 
   const port = config.get<number>("PORT", 5001);
   await app.listen(port);

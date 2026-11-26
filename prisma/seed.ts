@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 const prisma = new PrismaClient();
 
 async function main() {
-  const email = process.env.ADMIN_EMAIL ?? "admin@academy.local";
+  const email = (process.env.ADMIN_EMAIL ?? "admin@academy.local").trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD ?? "change-me-on-first-login";
 
   const passwordHash = await bcrypt.hash(password, 10);
@@ -26,7 +26,7 @@ async function main() {
       id: "singleton",
       academyName: "Academy",
       defaultFee: 50,
-      whatsappCountry: "963",
+      whatsappCountry: "961",
     },
   });
 

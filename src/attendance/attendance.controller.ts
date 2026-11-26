@@ -1,10 +1,10 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
   Param,
-  ParseIntPipe,
   ParseUUIDPipe,
   Post,
   Put,
@@ -14,7 +14,12 @@ import {
 import { AttendanceService } from "./attendance.service";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { MonthPipe, OptionalDatePipe, YearPipe } from "../common/pipes";
 import {
+  attendanceCancelSchema,
+  type AttendanceCancelDto,
+  attendanceDaySaveSchema,
+  type AttendanceDaySaveDto,
   attendanceSaveSchema,
   attendanceSessionSchema,
   type AttendanceSaveDto,
@@ -28,8 +33,8 @@ export class AttendanceController {
 
   @Get("overview")
   overview(
-    @Query("year", ParseIntPipe) year: number,
-    @Query("month", ParseIntPipe) month: number,
+    @Query("year", YearPipe) year: number,
+    @Query("month", MonthPipe) month: number,
   ) {
     return this.attendance.overview(year, month);
   }
@@ -37,8 +42,8 @@ export class AttendanceController {
   @Get("group/:groupId")
   monthGrid(
     @Param("groupId", ParseUUIDPipe) groupId: string,
-    @Query("year", ParseIntPipe) year: number,
-    @Query("month", ParseIntPipe) month: number,
+    @Query("year", YearPipe) year: number,
+    @Query("month", MonthPipe) month: number,
   ) {
     return this.attendance.monthGrid(groupId, year, month);
   }
@@ -46,10 +51,41 @@ export class AttendanceController {
   @Get("student/:studentId")
   studentMonth(
     @Param("studentId", ParseUUIDPipe) studentId: string,
-    @Query("year", ParseIntPipe) year: number,
-    @Query("month", ParseIntPipe) month: number,
+    @Query("year", YearPipe) year: number,
+    @Query("month", MonthPipe) month: number,
   ) {
     return this.attendance.studentMonth(studentId, year, month);
+  }
+
+  /**
+   * The checklist for one group on one day WITHOUT creating it: `id` is null
+   * until it's first saved. Lets the "Today" screen show a checklist without
+   * leaving empty sessions behind just because someone looked.
+   */
+  @Get("day")
+  day(
+    @Query("groupId", ParseUUIDPipe) groupId: string,
+    @Query("date", new OptionalDatePipe("date")) date?: string,
+  ) {
+    if (!date) throw new BadRequestException("date is required");
+    return this.attendance.day(groupId, date);
+  }
+
+  /** Save the checklist for a group + day, creating the session if needed. */
+  @Put("day")
+  saveDay(@Body(new ZodValidationPipe(attendanceDaySaveSchema)) body: AttendanceDaySaveDto) {
+    return this.attendance.saveDay(body);
+  }
+
+  /** Cancel a group's session on a day (rain, holiday…). */
+  @Put("day/cancel")
+  cancelDay(@Body(new ZodValidationPipe(attendanceCancelSchema)) body: AttendanceCancelDto) {
+    return this.attendance.cancelDay(body);
+  }
+
+  @Put("day/uncancel")
+  uncancelDay(@Body(new ZodValidationPipe(attendanceCancelSchema)) body: AttendanceCancelDto) {
+    return this.attendance.uncancelDay(body.groupId, body.date);
   }
 
   @Get("session/:id")

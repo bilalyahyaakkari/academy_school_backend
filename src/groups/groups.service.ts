@@ -2,15 +2,20 @@ import { Injectable, NotFoundException, ConflictException } from "@nestjs/common
 import { PrismaService } from "../prisma/prisma.service";
 import { serialize } from "../common/serialize";
 import type { GroupDto } from "../common/schemas";
+import { FeeService } from "../billing/fee.service";
 
 @Injectable()
 export class GroupsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly fees: FeeService,
+  ) {}
 
   async list() {
     const groups = await this.prisma.group.findMany({
       orderBy: { name: "asc" },
-      include: { _count: { select: { students: true } } },
+      // Count only students who are still here — archived ones have left.
+      include: { _count: { select: { students: { where: { archived: false } } } } },
     });
     return serialize(groups);
   }
@@ -20,6 +25,7 @@ export class GroupsService {
       where: { id },
       include: {
         students: {
+          where: { archived: false },
           orderBy: { fullName: "asc" },
         },
       },
@@ -58,27 +64,36 @@ export class GroupsService {
       },
     });
 
-    // Cascade fee change → every UNPAID invoice belonging to a student in this
-    // group who doesn't have a per-student fee override.
-    await this.prisma.payment.updateMany({
-      where: {
-        status: "UNPAID",
-        student: { groupId: id, monthlyFee: null },
-      },
-      data: { amount: dto.monthlyFee },
+    // Group fee changed → re-price this group's students' untouched invoices
+    // from the current month on (siblings included). See FeeService.
+    const members = await this.prisma.student.findMany({
+      where: { groupId: id },
+      select: { id: true },
     });
+    await this.fees.repriceUnpaid(members.map((m) => m.id));
 
     return serialize(g);
   }
 
   async remove(id: string) {
-    const count = await this.prisma.student.count({ where: { groupId: id } });
+    await this.assertExists(id);
+    const count = await this.prisma.student.count({
+      where: { groupId: id, archived: false },
+    });
     if (count > 0) {
       throw new ConflictException(
         `Group has ${count} student(s). Reassign them before deleting.`,
       );
     }
-    await this.assertExists(id);
+    // Deleting a group would cascade-delete its attendance checklists, so a
+    // group with attendance history can't be deleted.
+    const sessions = await this.prisma.attendanceSession.count({ where: { groupId: id } });
+    if (sessions > 0) {
+      throw new ConflictException(
+        `Group has ${sessions} attendance checklist(s). Deleting it would erase that history.`,
+      );
+    }
+    // Archived students still pointing here simply lose the link (SetNull).
     await this.prisma.group.delete({ where: { id } });
     return { success: true };
   }

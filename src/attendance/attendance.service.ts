@@ -1,8 +1,14 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { RosterService } from "../roster/roster.service";
 import { serialize } from "../common/serialize";
-import type { AttendanceSaveDto, AttendanceSessionDto } from "../common/schemas";
+import type {
+  AttendanceCancelDto,
+  AttendanceDaySaveDto,
+  AttendanceSaveDto,
+  AttendanceSessionDto,
+} from "../common/schemas";
 
 /** "YYYY-MM-DD" (or any ISO string) → UTC midnight, so @db.Date never shifts. */
 function toDateOnly(input: string): Date {
@@ -66,6 +72,7 @@ export class AttendanceService {
         id: true,
         groupId: true,
         date: true,
+        cancelled: true,
         _count: { select: { records: true } },
         records: { where: { present: true }, select: { id: true } },
       },
@@ -81,7 +88,13 @@ export class AttendanceService {
     );
 
     const cards = groups.map((g) => {
-      const own = sessions.filter((s) => s.groupId === g.id);
+      // A checklist that was opened but never saved has no records — it isn't
+      // a session that happened, so it doesn't count.
+      // Cancelled sessions and checklists never saved didn't happen: they
+      // don't count toward sessions, rates or "last session".
+      const own = sessions.filter(
+        (s) => s.groupId === g.id && !s.cancelled && s._count.records > 0,
+      );
       const totalSlots = own.reduce((n, s) => n + s._count.records, 0);
       const totalPresent = own.reduce((n, s) => n + s.records.length, 0);
       return {
@@ -139,8 +152,9 @@ export class AttendanceService {
           const rec = sess.records.find((r) => r.studentId === s.id);
           return {
             sessionId: sess.id,
-            // null = this student wasn't on the checklist that day at all.
-            present: rec ? rec.present : null,
+            // null = this student wasn't on the checklist that day at all,
+            // or the session was cancelled (never an absence).
+            present: sess.cancelled ? null : rec ? rec.present : null,
           };
         });
         const presentCount = cells.filter((c) => c.present === true).length;
@@ -163,11 +177,13 @@ export class AttendanceService {
         id: s.id,
         date: s.date,
         notes: s.notes,
+        cancelled: s.cancelled,
+        cancelReason: s.cancelReason,
         presentCount: s.records.filter((r) => r.present).length,
         totalCount: s.records.length,
       })),
       students,
-      sessionCount: sessions.length,
+      sessionCount: sessions.filter((s) => !s.cancelled).length,
     });
   }
 
@@ -216,13 +232,103 @@ export class AttendanceService {
       group: session.group,
       date: session.date,
       notes: session.notes,
+      cancelled: session.cancelled,
+      cancelReason: session.cancelReason,
       year,
       month,
       students,
       presentCount: students.filter((s) => s.present).length,
       // A checklist with zero saved records has never been filled in.
       isNew: session.records.length === 0,
+      trials: await this.trialsFor(session.groupId, session.date),
     });
+  }
+
+  /**
+   * One group's checklist for one day, without creating anything. Same shape
+   * as getSession, with `id: null` when nothing has been saved for that day.
+   */
+  async day(groupId: string, dateStr: string) {
+    const date = toDateOnly(dateStr);
+    const existing = await this.prisma.attendanceSession.findUnique({
+      where: { groupId_date: { groupId, date } },
+      select: { id: true },
+    });
+    if (existing) return this.getSession(existing.id);
+
+    const group = await this.prisma.group.findUnique({
+      where: { id: groupId },
+      select: { id: true, name: true, coachName: true },
+    });
+    if (!group) throw new NotFoundException("Group not found");
+
+    const { year, month } = ymOf(date);
+    const roster = await this.rosterStudents(groupId, year, month);
+    return serialize({
+      id: null,
+      groupId,
+      group,
+      date,
+      notes: null,
+      year,
+      month,
+      students: roster.map((s) => ({
+        studentId: s.id,
+        fullName: s.fullName,
+        phoneNumber: s.phoneNumber,
+        present: false,
+      })),
+      presentCount: 0,
+      isNew: true,
+      cancelled: false,
+      cancelReason: null,
+      trials: await this.trialsFor(groupId, date),
+    });
+  }
+
+  /** Children coming to try this group on this day (shown on the checklist). */
+  private async trialsFor(groupId: string, date: Date) {
+    const trials = await this.prisma.trial.findMany({
+      where: { groupId, trialDate: date },
+      orderBy: { fullName: "asc" },
+      select: { id: true, fullName: true, phoneNumber: true, status: true },
+    });
+    return serialize(trials);
+  }
+
+  /**
+   * Cancels a group's session on a day (rain, holiday…). It's kept for the
+   * record but never counts as anyone's absence or in attendance rates.
+   */
+  async cancelDay(dto: AttendanceCancelDto) {
+    const { id } = await this.createSession({ groupId: dto.groupId, date: dto.date, notes: undefined });
+    await this.prisma.attendanceSession.update({
+      where: { id },
+      data: { cancelled: true, cancelReason: dto.reason ?? null },
+    });
+    return this.getSession(id);
+  }
+
+  /** Undoes a cancellation. */
+  async uncancelDay(groupId: string, dateStr: string) {
+    const date = toDateOnly(dateStr);
+    const s = await this.prisma.attendanceSession.findUnique({
+      where: { groupId_date: { groupId, date } },
+      select: { id: true, _count: { select: { records: true } } },
+    });
+    if (!s) throw new NotFoundException("Checklist not found");
+    await this.prisma.attendanceSession.update({
+      where: { id: s.id },
+      data: { cancelled: false, cancelReason: null },
+    });
+    return this.getSession(s.id);
+  }
+
+  /** Saves a group's checklist for a day, creating the session on first save. */
+  async saveDay(dto: AttendanceDaySaveDto) {
+    const { id } = await this.createSession({ groupId: dto.groupId, date: dto.date, notes: undefined });
+    const res = await this.saveSession(id, { records: dto.records, notes: dto.notes });
+    return { id, ...res };
   }
 
   /**
@@ -245,10 +351,22 @@ export class AttendanceService {
     });
     if (existing) return { id: existing.id, created: false };
 
-    const session = await this.prisma.attendanceSession.create({
-      data: { groupId: dto.groupId, date, notes: dto.notes ?? null },
-    });
-    return { id: session.id, created: true };
+    try {
+      const session = await this.prisma.attendanceSession.create({
+        data: { groupId: dto.groupId, date, notes: dto.notes ?? null },
+      });
+      return { id: session.id, created: true };
+    } catch (e) {
+      // Double-click / two devices: the other request created it first.
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+        const again = await this.prisma.attendanceSession.findUnique({
+          where: { groupId_date: { groupId: dto.groupId, date } },
+          select: { id: true },
+        });
+        if (again) return { id: again.id, created: false };
+      }
+      throw e;
+    }
   }
 
   /** Saves the ticked boxes. Records are upserted so re-saving just corrects. */
@@ -258,6 +376,12 @@ export class AttendanceService {
       select: { id: true },
     });
     if (!session) throw new NotFoundException("Checklist not found");
+
+    const ids = Array.from(new Set(dto.records.map((r) => r.studentId)));
+    const known = await this.prisma.student.count({ where: { id: { in: ids } } });
+    if (known !== ids.length) {
+      throw new BadRequestException("Some students on this checklist no longer exist");
+    }
 
     await this.prisma.$transaction([
       ...dto.records.map((r) =>
@@ -269,7 +393,8 @@ export class AttendanceService {
       ),
       this.prisma.attendanceSession.update({
         where: { id },
-        data: { notes: dto.notes ?? null },
+        // Taking attendance means the session happened after all.
+        data: { notes: dto.notes ?? null, cancelled: false, cancelReason: null },
       }),
     ]);
 
@@ -280,14 +405,15 @@ export class AttendanceService {
   }
 
   async deleteSession(id: string) {
-    await this.prisma.attendanceSession.delete({ where: { id } });
+    const res = await this.prisma.attendanceSession.deleteMany({ where: { id } });
+    if (res.count === 0) throw new NotFoundException("Checklist not found");
     return { success: true };
   }
 
   /** Per-student attendance for a month across every group. */
   async studentMonth(studentId: string, year: number, month: number) {
     const records = await this.prisma.attendanceRecord.findMany({
-      where: { studentId, session: { date: monthRange(year, month) } },
+      where: { studentId, session: { date: monthRange(year, month), cancelled: false } },
       include: {
         session: {
           select: { id: true, date: true, group: { select: { id: true, name: true } } },

@@ -11,12 +11,16 @@ import { AttendanceModule } from "./attendance/attendance.module";
 import { SettingsModule } from "./settings/settings.module";
 import { UniformsModule } from "./uniforms/uniforms.module";
 import { HealthModule } from "./health/health.module";
+import { BillingModule } from "./billing/billing.module";
+import { ReportsModule } from "./reports/reports.module";
+import { TrialsModule } from "./trials/trials.module";
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     ScheduleModule.forRoot(),
     PrismaModule,
+    BillingModule,
     AuthModule,
     StudentsModule,
     GroupsModule,
@@ -26,6 +30,8 @@ import { HealthModule } from "./health/health.module";
     SettingsModule,
     UniformsModule,
     HealthModule,
+    ReportsModule,
+    TrialsModule,
   ],
 })
 export class AppModule {}

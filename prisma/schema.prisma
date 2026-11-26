@@ -17,89 +17,97 @@ datasource db {
 // ---------- Auth ----------
 
 model User {
-  id            String    @id @default(uuid())
-  email         String    @unique
-  name          String?
-  passwordHash  String
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  id           String   @id @default(uuid())
+  email        String   @unique
+  name         String?
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 }
 
 // ---------- Domain ----------
 
 model Group {
-  id          String    @id @default(uuid())
+  id          String   @id @default(uuid())
   name        String
   minAge      Int?
   maxAge      Int?
   // Array of { day: "Monday", startTime: "16:00", endTime: "17:30" }
-  schedule    Json      @default("[]")
-  monthlyFee  Decimal   @db.Decimal(10, 2)
+  schedule    Json     @default("[]")
+  monthlyFee  Decimal  @db.Decimal(10, 2)
   maxCapacity Int?
   coachName   String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   students    Student[]
   enrollments Enrollment[]
   sessions    AttendanceSession[]
+  trials      Trial[]
 
   @@index([name])
 }
 
 model Student {
-  id             String    @id @default(uuid())
-  fullName       String
-  dateOfBirth    DateTime  @db.Date
-  address        String?
-  school         String?
-  phoneNumber    String?
-  groupId        String?
-  isActive       Boolean   @default(true)
+  id          String    @id @default(uuid())
+  fullName    String
+  dateOfBirth DateTime  @db.Date
+  address     String?
+  school      String?
+  phoneNumber String?
+  groupId     String?
+  isActive    Boolean   @default(true)
   // Archived = the student has left. They are hidden from the default students
   // list and are no longer carried forward into NEW monthly rosters, but every
   // month they were already enrolled in keeps them (see Enrollment).
   // Reversible — set archived=false to restore.
-  archived       Boolean   @default(false)
-  archivedAt     DateTime?
+  archived    Boolean   @default(false)
+  archivedAt  DateTime?
   // Per-student fee override. Null = inherit from group, or fall back to Settings.defaultFee.
-  monthlyFee     Decimal?  @db.Decimal(10, 2)
-  notes          String?
+  monthlyFee  Decimal?  @db.Decimal(10, 2)
+  notes       String?
+  /// Siblings share the same familyId (any id; null = no linked siblings).
+  /// Used for the sibling discount and one reminder per family.
+  familyId    String?
 
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  group          Group?    @relation(fields: [groupId], references: [id], onDelete: SetNull)
-  payments       Payment[]
-  uniforms       Uniform[]
-  enrollments    Enrollment[]
-  attendance     AttendanceRecord[]
+  group        Group?             @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  payments     Payment[]
+  uniforms     Uniform[]
+  enrollments  Enrollment[]
+  attendance   AttendanceRecord[]
+  transactions Transaction[]
+  trials       Trial[]
 
+  @@index([familyId])
   @@index([groupId])
   @@index([isActive])
   @@index([fullName])
 }
 
 model Uniform {
-  id        String      @id @default(uuid())
-  studentId String
+  id         String    @id @default(uuid())
+  studentId  String
   /// Free-form size label (e.g. S, M, L, XL, XXL, "6Y"). Capped at 20 chars.
-  size      String      @db.VarChar(20)
-  price     Decimal     @db.Decimal(10, 2)
-  isPaid    Boolean     @default(false)
+  size       String    @db.VarChar(20)
+  price      Decimal   @db.Decimal(10, 2)
+  isPaid     Boolean   @default(false)
   /// Cumulative amount paid so far. isPaid is set true when paidAmount >= price.
-  paidAmount Decimal    @default(0) @db.Decimal(10, 2)
-  paidAt    DateTime?   @db.Date
+  paidAmount Decimal   @default(0) @db.Decimal(10, 2)
+  paidAt     DateTime? @db.Date
   /// Did the student pick up / receive the uniform? Independent of payment.
-  isReceived Boolean    @default(false)
-  receivedAt DateTime?  @db.Date
-  orderedAt DateTime    @default(now()) @db.Date
-  notes     String?
+  isReceived Boolean   @default(false)
+  receivedAt DateTime? @db.Date
+  orderedAt  DateTime  @default(now()) @db.Date
+  notes      String?
 
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  student   Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  student      Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
 
   @@index([studentId])
   @@index([isPaid])
@@ -121,19 +129,22 @@ enum PaymentMethod {
 model Payment {
   id            String         @id @default(uuid())
   studentId     String
-  month         Int            // 1-12
+  month         Int // 1-12
   year          Int
   amount        Decimal        @db.Decimal(10, 2)
+  /// Sibling discount already taken off `amount` (0 = none). For display.
+  discount      Decimal        @default(0) @db.Decimal(10, 2)
   status        PaymentStatus  @default(UNPAID)
   paidAmount    Decimal        @default(0) @db.Decimal(10, 2)
   paymentDate   DateTime?      @db.Date
   paymentMethod PaymentMethod?
   notes         String?
 
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  student       Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  student      Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  transactions Transaction[]
 
   @@unique([studentId, month, year])
   @@index([year, month])
@@ -174,12 +185,16 @@ model Enrollment {
 
 /// One checklist: a single group on a single day.
 model AttendanceSession {
-  id        String   @id @default(uuid())
-  groupId   String
-  date      DateTime @db.Date
-  notes     String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id           String   @id @default(uuid())
+  groupId      String
+  date         DateTime @db.Date
+  notes        String?
+  /// Cancelled (rain, holiday…): kept for the record, never counted as an
+  /// absence or in attendance rates.
+  cancelled    Boolean  @default(false)
+  cancelReason String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   group   Group              @relation(fields: [groupId], references: [id], onDelete: Cascade)
   records AttendanceRecord[]
@@ -204,13 +219,92 @@ model AttendanceRecord {
 // ---------- Settings (single-row) ----------
 
 model Settings {
-  id               String   @id @default("singleton")
-  academyName      String   @default("Academy")
-  defaultFee       Decimal  @default(0) @db.Decimal(10, 2)
-  whatsappCountry  String   @default("963") // default country code (Syria); used to format wa.me links
+  id                      String              @id @default("singleton")
+  academyName             String              @default("Academy")
+  defaultFee              Decimal             @default(0) @db.Decimal(10, 2)
+  whatsappCountry         String              @default("963") // default country code (Syria); used to format wa.me links
   // Custom WhatsApp reminder template. Supports placeholders:
   //   {month}, {year}, {amount}, {academy}, {student}
   // Null = use the built-in default template.
-  whatsappTemplate String?  @db.Text
-  updatedAt        DateTime @updatedAt
+  whatsappTemplate        String?             @db.Text
+  // Custom WhatsApp receipt template ({student}, {amount}, {item}, {remaining},
+  // {date}, {academy}). Null = built-in default.
+  whatsappReceiptTemplate String?             @db.Text
+  // Sibling discount on monthly fees, applied to the 2nd child onwards of a
+  // family (the child with the highest fee pays in full).
+  siblingDiscountType     SiblingDiscountType @default(NONE)
+  siblingDiscountValue    Decimal             @default(0) @db.Decimal(10, 2)
+  updatedAt               DateTime            @updatedAt
+}
+
+enum SiblingDiscountType {
+  NONE
+  PERCENT
+  FIXED
+}
+
+// ---------- Money ledger ----------
+
+enum TransactionKind {
+  FEE
+  UNIFORM
+}
+
+/// One row per amount of money that actually changed hands (or was reversed,
+/// with a negative amount). Invoices/uniforms keep a running total; this is
+/// the history behind it — what the daily cash report and receipts read.
+model Transaction {
+  id        String          @id @default(uuid())
+  kind      TransactionKind
+  studentId String
+  paymentId String?
+  uniformId String?
+  /// Positive = money received; negative = a correction / undo.
+  amount    Decimal         @db.Decimal(10, 2)
+  method    PaymentMethod   @default(CASH)
+  /// Day the money was received (academy timezone).
+  date      DateTime        @db.Date
+  note      String?
+  createdAt DateTime        @default(now())
+
+  student Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  uniform Uniform? @relation(fields: [uniformId], references: [id], onDelete: Cascade)
+
+  @@index([date])
+  @@index([studentId])
+  @@index([paymentId])
+  @@index([uniformId])
+}
+
+// ---------- Trial sessions ----------
+
+enum TrialStatus {
+  SCHEDULED
+  ATTENDED
+  NO_SHOW
+  JOINED
+  DECLINED
+}
+
+/// A child who comes to try a session before signing up.
+model Trial {
+  id          String      @id @default(uuid())
+  fullName    String
+  phoneNumber String?
+  dateOfBirth DateTime?   @db.Date
+  groupId     String?
+  trialDate   DateTime    @db.Date
+  status      TrialStatus @default(SCHEDULED)
+  notes       String?
+  /// Set when the trial turned into a real student.
+  studentId   String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  group   Group?   @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  student Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+
+  @@index([trialDate])
+  @@index([status])
 }

@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { PaymentsService } from "./payments.service";
+import { ACADEMY_TZ, currentMonth } from "../common/dates";
 
 /**
  * Two triggers, both calling the idempotent `generateInvoices`:
@@ -16,14 +17,11 @@ export class PaymentsScheduler implements OnApplicationBootstrap {
 
   constructor(private readonly payments: PaymentsService) {}
 
-  @Cron("0 5 1 * *", { name: "monthlyInvoices" })
+  @Cron("0 5 1 * *", { name: "monthlyInvoices", timeZone: ACADEMY_TZ })
   async runMonthly() {
-    const now = new Date();
+    const { year, month } = currentMonth();
     try {
-      const result = await this.payments.generateInvoices(
-        now.getFullYear(),
-        now.getMonth() + 1,
-      );
+      const result = await this.payments.generateInvoices(year, month);
       this.logger.log(
         `Monthly cron: created ${result.created}, skipped ${result.skipped}`,
       );
@@ -33,15 +31,12 @@ export class PaymentsScheduler implements OnApplicationBootstrap {
   }
 
   async onApplicationBootstrap() {
-    const now = new Date();
+    const { year, month } = currentMonth();
     try {
-      const result = await this.payments.generateInvoices(
-        now.getFullYear(),
-        now.getMonth() + 1,
-      );
+      const result = await this.payments.generateInvoices(year, month);
       if (result.created > 0) {
         this.logger.log(
-          `Boot catch-up: generated ${result.created} invoices for ${now.getMonth() + 1}/${now.getFullYear()}`,
+          `Boot catch-up: generated ${result.created} invoices for ${month}/${year}`,
         );
       }
     } catch (err) {

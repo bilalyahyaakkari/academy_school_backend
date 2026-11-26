@@ -1,14 +1,16 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { RosterService } from "../roster/roster.service";
 import { serialize } from "../common/serialize";
 import type { StudentDto, ImportStudentsDto, BulkDeleteDto } from "../common/schemas";
 import type { Prisma } from "@prisma/client";
+import { FeeService } from "../billing/fee.service";
+import { randomUUID } from "node:crypto";
+import { normalizeArabic } from "../common/arabic";
 
 export type ListStudentsFilter = {
   q?: string;
   groupId?: string | "none";
-  status?: "active" | "inactive";
   /**
    * "exclude" (default) hides archived students.
    * "only" returns ONLY archived students (the archive view).
@@ -22,25 +24,39 @@ export class StudentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly roster: RosterService,
+    private readonly fees: FeeService,
   ) {}
 
   async list(filter: ListStudentsFilter) {
     const where: Prisma.StudentWhereInput = {};
-    if (filter.q) where.fullName = { contains: filter.q, mode: "insensitive" };
     if (filter.groupId === "none") where.groupId = null;
     else if (filter.groupId) where.groupId = filter.groupId;
-    if (filter.status === "active") where.isActive = true;
-    if (filter.status === "inactive") where.isActive = false;
 
     // Default: hide archived. Callers can opt in.
     if (filter.archived === "only") where.archived = true;
     else if (filter.archived !== "include") where.archived = false;
 
-    const students = await this.prisma.student.findMany({
+    let students = await this.prisma.student.findMany({
       where,
       orderBy: { fullName: "asc" },
       include: { group: { select: { id: true, name: true } } },
     });
+
+    // Search name / school / address / phone with Arabic spelling normalised
+    // (أ/إ/ا, ة/ه, ى/ي, diacritics), which a plain SQL `contains` can't do.
+    // Done in memory: an academy has hundreds of students, not millions.
+    const q = filter.q?.trim();
+    if (q) {
+      const needle = normalizeArabic(q);
+      const digits = q.replace(/\D/g, "");
+      students = students.filter(
+        (s) =>
+          normalizeArabic(s.fullName).includes(needle) ||
+          (s.school && normalizeArabic(s.school).includes(needle)) ||
+          (s.address && normalizeArabic(s.address).includes(needle)) ||
+          (digits.length >= 3 && s.phoneNumber?.replace(/\D/g, "").includes(digits)),
+      );
+    }
     return serialize(students);
   }
 
@@ -53,7 +69,88 @@ export class StudentsService {
       },
     });
     if (!student) throw new NotFoundException("Student not found");
-    return serialize(student);
+    const siblings = student.familyId
+      ? await this.prisma.student.findMany({
+          where: { familyId: student.familyId, id: { not: id } },
+          orderBy: { fullName: "asc" },
+          select: {
+            id: true,
+            fullName: true,
+            archived: true,
+            group: { select: { id: true, name: true } },
+          },
+        })
+      : [];
+    return serialize({ ...student, siblings });
+  }
+
+  // ---------- Siblings ----------
+
+  /**
+   * Students who look like siblings of this one: same parent phone number
+   * (compared on the last 8 digits, so "+961 70…" matches "70…"), not yet
+   * linked to the same family.
+   */
+  async siblingSuggestions(id: string) {
+    const me = await this.prisma.student.findUnique({
+      where: { id },
+      select: { phoneNumber: true, familyId: true },
+    });
+    if (!me) throw new NotFoundException("Student not found");
+    const key = (me.phoneNumber ?? "").replace(/\D/g, "").slice(-8);
+    if (key.length < 7) return [];
+    const candidates = await this.prisma.student.findMany({
+      where: {
+        id: { not: id },
+        phoneNumber: { not: null },
+        ...(me.familyId ? { OR: [{ familyId: null }, { familyId: { not: me.familyId } }] } : {}),
+      },
+      select: {
+        id: true,
+        fullName: true,
+        phoneNumber: true,
+        archived: true,
+        group: { select: { id: true, name: true } },
+      },
+    });
+    return serialize(
+      candidates.filter((c) => (c.phoneNumber ?? "").replace(/\D/g, "").slice(-8) === key),
+    );
+  }
+
+  /** Links two students as siblings (merging their families if both had one). */
+  async linkSibling(id: string, siblingId: string) {
+    if (id === siblingId) throw new BadRequestException("A student can't be their own sibling");
+    const [a, b] = await Promise.all([
+      this.prisma.student.findUnique({ where: { id }, select: { id: true, familyId: true } }),
+      this.prisma.student.findUnique({ where: { id: siblingId }, select: { id: true, familyId: true } }),
+    ]);
+    if (!a || !b) throw new NotFoundException("Student not found");
+    const familyId = a.familyId ?? b.familyId ?? randomUUID();
+    const merge = [a.familyId, b.familyId].filter((f): f is string => !!f && f !== familyId);
+    await this.prisma.student.updateMany({
+      where: { OR: [{ id: { in: [a.id, b.id] } }, ...(merge.length ? [{ familyId: { in: merge } }] : [])] },
+      data: { familyId },
+    });
+    await this.fees.repriceUnpaid([a.id, b.id]);
+    return this.findOne(id);
+  }
+
+  /** Takes a student out of their family. A family of one is dissolved. */
+  async unlinkSibling(id: string) {
+    const me = await this.prisma.student.findUnique({ where: { id }, select: { familyId: true } });
+    if (!me) throw new NotFoundException("Student not found");
+    if (!me.familyId) return this.findOne(id);
+    const others = await this.prisma.student.findMany({
+      where: { familyId: me.familyId, id: { not: id } },
+      select: { id: true },
+    });
+    await this.prisma.student.update({ where: { id }, data: { familyId: null } });
+    if (others.length === 1) {
+      await this.prisma.student.update({ where: { id: others[0].id }, data: { familyId: null } });
+    }
+    await this.fees.repriceUnpaid([id, ...others.map((o) => o.id)]);
+    return this.findOne(id);
   }
 
   async create(dto: StudentDto) {
@@ -65,7 +162,7 @@ export class StudentsService {
         school: dto.school ?? null,
         phoneNumber: dto.phoneNumber ?? null,
         groupId: dto.groupId ?? null,
-        isActive: dto.isActive,
+        isActive: true,
         monthlyFee: dto.monthlyFee ?? null,
         notes: dto.notes ?? null,
       },
@@ -82,19 +179,21 @@ export class StudentsService {
       data: {
         fullName: dto.fullName,
         dateOfBirth: new Date(dto.dateOfBirth),
-        address: dto.address ?? null,
-        school: dto.school ?? null,
+        // Only touch address / school when the caller actually sent them, so a
+        // form that doesn't show those fields can't wipe them.
+        ...(dto.address !== undefined ? { address: dto.address || null } : {}),
+        ...(dto.school !== undefined ? { school: dto.school || null } : {}),
         phoneNumber: dto.phoneNumber ?? null,
         groupId: dto.groupId ?? null,
-        isActive: dto.isActive,
         monthlyFee: dto.monthlyFee ?? null,
         notes: dto.notes ?? null,
       },
       include: { group: { select: { monthlyFee: true } } },
     });
 
-    // Reflect the new effective fee on every existing UNPAID invoice for this
-    // student. PAID / PARTIAL invoices are left alone (they're already settled).
+    // Reflect the new effective fee on this student's UNPAID invoices for the
+    // current month onwards. Past months are history and keep the fee that was
+    // in force then; PAID / PARTIAL invoices are never touched.
     await this.syncUnpaidInvoicesToCurrentFee(student.id);
 
     // Keep the roster's group snapshot current from this month forward. Past
@@ -105,37 +204,33 @@ export class StudentsService {
   }
 
   /**
-   * Recomputes the student's effective monthly fee (override > group > default)
-   * and updates every UNPAID Payment row to match. No-op when the amount is
-   * already up to date.
+   * Moves a student to another group (null = no group). Same side effects as a
+   * full edit: unpaid invoices from this month on follow the new group's fee
+   * (unless the student has a fee override), and the roster's group snapshot is
+   * updated from this month on.
+   */
+  async changeGroup(id: string, groupId: string | null) {
+    await this.assertExists(id);
+    if (groupId) {
+      const g = await this.prisma.group.findUnique({ where: { id: groupId }, select: { id: true } });
+      if (!g) throw new NotFoundException("Group not found");
+    }
+    const student = await this.prisma.student.update({
+      where: { id },
+      data: { groupId },
+      include: { group: { select: { id: true, name: true } } },
+    });
+    await this.syncUnpaidInvoicesToCurrentFee(id);
+    await this.roster.syncGroupSnapshot(id, groupId);
+    return serialize(student);
+  }
+
+  /**
+   * Re-prices this student's (and their siblings') untouched invoices from
+   * the current month onwards. See FeeService.
    */
   private async syncUnpaidInvoicesToCurrentFee(studentId: string) {
-    const student = await this.prisma.student.findUnique({
-      where: { id: studentId },
-      select: {
-        monthlyFee: true,
-        group: { select: { monthlyFee: true } },
-      },
-    });
-    if (!student) return;
-
-    const settings = await this.prisma.settings.findUnique({
-      where: { id: "singleton" },
-      select: { defaultFee: true },
-    });
-    const defaultFee = Number(settings?.defaultFee ?? 0);
-
-    const effective =
-      student.monthlyFee != null
-        ? Number(student.monthlyFee)
-        : student.group
-          ? Number(student.group.monthlyFee)
-          : defaultFee;
-
-    await this.prisma.payment.updateMany({
-      where: { studentId, status: "UNPAID" },
-      data: { amount: effective },
-    });
+    await this.fees.repriceUnpaid([studentId]);
   }
 
   /**
@@ -155,6 +250,8 @@ export class StudentsService {
       data: {
         archived,
         archivedAt: archived ? new Date() : null,
+        // "Active / inactive" is retired; keep the legacy column consistent.
+        isActive: true,
       },
     });
 
@@ -164,19 +261,6 @@ export class StudentsService {
       await this.roster.enrollCurrentMonth(id, updated.groupId);
     }
 
-    return serialize(updated);
-  }
-
-  async toggleActive(id: string) {
-    const cur = await this.prisma.student.findUnique({
-      where: { id },
-      select: { isActive: true },
-    });
-    if (!cur) throw new NotFoundException("Student not found");
-    const updated = await this.prisma.student.update({
-      where: { id },
-      data: { isActive: !cur.isActive },
-    });
     return serialize(updated);
   }
 
@@ -230,7 +314,7 @@ export class StudentsService {
             school: s.school ?? null,
             phoneNumber: s.phoneNumber ?? null,
             groupId: s.groupId ?? null,
-            isActive: s.isActive,
+            isActive: true,
             monthlyFee: s.monthlyFee ?? null,
             notes: s.notes ?? null,
           },

@@ -1,16 +1,9 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { serialize } from "../common/serialize";
+import { currentMonth, ordinal } from "../common/dates";
 
-/** A year+month pair collapsed to a single sortable integer. */
-function ordinal(year: number, month: number) {
-  return year * 12 + (month - 1);
-}
-
-export function currentMonth() {
-  const now = new Date();
-  return { year: now.getFullYear(), month: now.getMonth() + 1 };
-}
+export { currentMonth };
 
 /**
  * The monthly roster — "who was in the academy during month X".
@@ -36,14 +29,23 @@ export class RosterService {
    * and editing a month by hand is never undone by a later visit.
    *
    * Future months beyond "next month" are left alone: browsing ahead to
-   * December shouldn't silently commit a roster for it.
+   * December shouldn't silently commit a roster for it. `force` overrides that
+   * — used when the admin explicitly seeds a month or starts editing it.
+   *
+   * IMPORTANT: anything that inserts a single Enrollment row into a month must
+   * call this first. Otherwise that one row makes the month look "already
+   * seeded" and everyone else would never be carried over.
    */
-  async ensureSeeded(year: number, month: number): Promise<number> {
+  async ensureSeeded(
+    year: number,
+    month: number,
+    opts: { force?: boolean } = {},
+  ): Promise<number> {
     const existing = await this.prisma.enrollment.count({ where: { year, month } });
     if (existing > 0) return 0;
 
     const cur = currentMonth();
-    if (ordinal(year, month) > ordinal(cur.year, cur.month) + 1) return 0;
+    if (!opts.force && ordinal(year, month) > ordinal(cur.year, cur.month) + 1) return 0;
 
     const source = await this.latestMonthBefore(year, month);
     if (!source) return 0;
@@ -177,6 +179,8 @@ export class RosterService {
 
   /** Students who could be added to this month (everyone not already in it). */
   async available(year: number, month: number) {
+    // Seed first, so the people about to be carried over aren't offered here.
+    await this.ensureSeeded(year, month);
     const enrolled = await this.prisma.enrollment.findMany({
       where: { year, month },
       select: { studentId: true },
@@ -208,6 +212,10 @@ export class RosterService {
     });
     if (students.length === 0) throw new NotFoundException("No such students");
 
+    // Carry the previous month over first, or this insert would make the month
+    // look seeded and nobody else would ever be carried into it.
+    await this.ensureSeeded(year, month, { force: true });
+
     const cur = currentMonth();
     const isFuture = ordinal(year, month) >= ordinal(cur.year, cur.month);
 
@@ -226,7 +234,7 @@ export class RosterService {
     if (isFuture && returning.length > 0) {
       await this.prisma.student.updateMany({
         where: { id: { in: returning } },
-        data: { archived: false, archivedAt: null, isActive: true },
+        data: { archived: false, archivedAt: null },
       });
     }
 
@@ -306,7 +314,7 @@ export class RosterService {
 
     await this.prisma.student.update({
       where: { id: studentId },
-      data: { archived: true, archivedAt: new Date(), isActive: false },
+      data: { archived: true, archivedAt: new Date() },
     });
 
     return {
@@ -332,6 +340,8 @@ export class RosterService {
   /** New student → they're part of the current month from day one. */
   async enrollCurrentMonth(studentId: string, groupId: string | null) {
     const { year, month } = currentMonth();
+    // Seed the month BEFORE adding this one row — see ensureSeeded.
+    await this.ensureSeeded(year, month);
     await this.prisma.enrollment.createMany({
       data: [{ studentId, year, month, groupId }],
       skipDuplicates: true,
@@ -358,6 +368,8 @@ export class RosterService {
   /**
    * Archiving = they left. Drop them from months AFTER the current one; the
    * current month and all history stay, because they did train those months.
+   * Unpaid invoices already generated for those future months go with them
+   * (same rule as removeFrom: anything with money on it is kept).
    */
   async dropFutureMonths(studentId: string) {
     const { year, month } = currentMonth();
@@ -366,10 +378,21 @@ export class RosterService {
       where: { studentId },
       select: { id: true, year: true, month: true },
     });
-    const ids = rows.filter((r) => ordinal(r.year, r.month) > from).map((r) => r.id);
-    if (ids.length > 0) {
-      await this.prisma.enrollment.deleteMany({ where: { id: { in: ids } } });
+    const dropped = rows.filter((r) => ordinal(r.year, r.month) > from);
+    if (dropped.length > 0) {
+      await this.prisma.enrollment.deleteMany({
+        where: { id: { in: dropped.map((r) => r.id) } },
+      });
     }
-    return ids.length;
+    // Also catch invoices for future months with no enrollment row at all.
+    const futureInvoices = await this.prisma.payment.findMany({
+      where: {
+        studentId,
+        OR: [{ year: { gt: year } }, { year, month: { gt: month } }],
+      },
+      select: { year: true, month: true },
+    });
+    await this.discardEmptyInvoices(studentId, futureInvoices);
+    return dropped.length;
   }
 }

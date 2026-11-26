@@ -7,5 +7,6 @@ import { RosterModule } from "../roster/roster.module";
   imports: [RosterModule],
   providers: [StudentsService],
   controllers: [StudentsController],
+  exports: [StudentsService],
 })
 export class StudentsModule {}

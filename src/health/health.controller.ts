@@ -1,4 +1,4 @@
-import { Controller, Get } from "@nestjs/common";
+import { Controller, Get, Logger } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 
 /**
@@ -18,6 +18,7 @@ import { PrismaService } from "../prisma/prisma.service";
 @Controller("health")
 export class HealthController {
   private readonly startedAt = Date.now();
+  private readonly logger = new Logger(HealthController.name);
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -40,12 +41,9 @@ export class HealthController {
       await this.prisma.$queryRaw`SELECT 1`;
       return { status: "ok", db: "ok" as const, uptime: this.uptime() };
     } catch (err) {
-      return {
-        status: "ok",
-        db: "error" as const,
-        dbError: err instanceof Error ? err.message : "unknown",
-        uptime: this.uptime(),
-      };
+      // Public endpoint: log the details server-side, never echo them back.
+      this.logger.warn(`DB check failed: ${err instanceof Error ? err.message : String(err)}`);
+      return { status: "ok", db: "error" as const, uptime: this.uptime() };
     }
   }
 

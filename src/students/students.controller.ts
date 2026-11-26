@@ -19,6 +19,10 @@ import {
   studentSchema,
   importStudentsSchema,
   bulkDeleteSchema,
+  changeGroupSchema,
+  linkSiblingSchema,
+  type ChangeGroupDto,
+  type LinkSiblingDto,
   type StudentDto,
   type ImportStudentsDto,
   type BulkDeleteDto,
@@ -33,10 +37,9 @@ export class StudentsController {
   list(
     @Query("q") q?: string,
     @Query("groupId") groupId?: string,
-    @Query("status") status?: "active" | "inactive",
     @Query("archived") archived?: "exclude" | "only" | "include",
   ) {
-    return this.students.list({ q, groupId, status, archived });
+    return this.students.list({ q, groupId, archived });
   }
 
   @Get(":id")
@@ -72,9 +75,31 @@ export class StudentsController {
     return this.students.update(id, body);
   }
 
-  @Patch(":id/toggle-active")
-  toggleActive(@Param("id", ParseUUIDPipe) id: string) {
-    return this.students.toggleActive(id);
+  @Get(":id/sibling-suggestions")
+  siblingSuggestions(@Param("id", ParseUUIDPipe) id: string) {
+    return this.students.siblingSuggestions(id);
+  }
+
+  @Post(":id/siblings")
+  linkSibling(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(linkSiblingSchema)) body: LinkSiblingDto,
+  ) {
+    return this.students.linkSibling(id, body.siblingId);
+  }
+
+  @Delete(":id/family")
+  unlinkSibling(@Param("id", ParseUUIDPipe) id: string) {
+    return this.students.unlinkSibling(id);
+  }
+
+  /** Move a student to another group (or none) — the "Change group" action. */
+  @Patch(":id/group")
+  changeGroup(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(changeGroupSchema)) body: ChangeGroupDto,
+  ) {
+    return this.students.changeGroup(id, body.groupId);
   }
 
   @Patch(":id/archive")
