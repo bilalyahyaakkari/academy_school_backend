@@ -50,6 +50,12 @@ export const changeGroupSchema = z.object({
 export type ChangeGroupDto = z.infer<typeof changeGroupSchema>;
 
 export const linkSiblingSchema = z.object({ siblingId: z.string().uuid() });
+
+/** Link several students as one family at once (merges existing families). */
+export const linkFamilySchema = z.object({
+  studentIds: z.array(z.string().uuid()).min(2).max(20),
+});
+export type LinkFamilyDto = z.infer<typeof linkFamilySchema>;
 export type LinkSiblingDto = z.infer<typeof linkSiblingSchema>;
 
 export const bulkDeleteSchema = z.object({

@@ -118,6 +118,101 @@ export class StudentsService {
     );
   }
 
+  /**
+   * Everything the Families page needs in one call:
+   *   families     — existing families (2+ members), current students first
+   *   suggestions  — current students sharing a parent phone (last 8 digits)
+   *                  who aren't all in one family yet
+   *   students     — every current student, for manual linking
+   */
+  async familiesOverview() {
+    const students = await this.prisma.student.findMany({
+      where: { archived: false },
+      orderBy: { fullName: "asc" },
+      select: {
+        id: true,
+        fullName: true,
+        phoneNumber: true,
+        familyId: true,
+        archived: true,
+        group: { select: { id: true, name: true } },
+      },
+    });
+    // Families can include students who left; fetch those members too.
+    const famIds = Array.from(
+      new Set(students.map((s) => s.familyId).filter((f): f is string => !!f)),
+    );
+    const leftMembers = famIds.length
+      ? await this.prisma.student.findMany({
+          where: { archived: true, familyId: { in: famIds } },
+          select: {
+            id: true,
+            fullName: true,
+            phoneNumber: true,
+            familyId: true,
+            archived: true,
+            group: { select: { id: true, name: true } },
+          },
+        })
+      : [];
+
+    const byFamily = new Map<string, typeof students>();
+    for (const s of [...students, ...leftMembers]) {
+      if (!s.familyId) continue;
+      byFamily.set(s.familyId, [...(byFamily.get(s.familyId) ?? []), s]);
+    }
+    const families = Array.from(byFamily.entries())
+      .filter(([, m]) => m.length > 1)
+      .map(([familyId, members]) => ({
+        familyId,
+        members: members.sort((a, b) => a.fullName.localeCompare(b.fullName)),
+      }))
+      .sort((a, b) => a.members[0].fullName.localeCompare(b.members[0].fullName));
+
+    const phoneKey = (p: string | null) => (p ?? "").replace(/\D/g, "").slice(-8);
+    const byPhone = new Map<string, typeof students>();
+    for (const s of students) {
+      const k = phoneKey(s.phoneNumber);
+      if (k.length < 7) continue;
+      byPhone.set(k, [...(byPhone.get(k) ?? []), s]);
+    }
+    const suggestions = Array.from(byPhone.entries())
+      .filter(([, m]) => {
+        if (m.length < 2) return false;
+        const fams = new Set(m.map((s) => s.familyId ?? `solo:${s.id}`));
+        return fams.size > 1; // not already one family
+      })
+      .map(([phone, members]) => ({ phone, members }));
+
+    return serialize({ families, suggestions, students });
+  }
+
+  /** Links all these students into one family (merging any existing ones). */
+  async linkFamily(studentIds: string[]) {
+    const ids = Array.from(new Set(studentIds));
+    if (ids.length < 2) throw new BadRequestException("Pick at least two students");
+    const rows = await this.prisma.student.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, familyId: true },
+    });
+    if (rows.length !== ids.length) throw new NotFoundException("Student not found");
+    const existing = Array.from(
+      new Set(rows.map((r) => r.familyId).filter((f): f is string => !!f)),
+    );
+    const familyId = existing[0] ?? randomUUID();
+    await this.prisma.student.updateMany({
+      where: {
+        OR: [
+          { id: { in: ids } },
+          ...(existing.length > 1 ? [{ familyId: { in: existing.slice(1) } }] : []),
+        ],
+      },
+      data: { familyId },
+    });
+    await this.fees.repriceUnpaid(ids);
+    return { familyId, linked: ids.length };
+  }
+
   /** Links two students as siblings (merging their families if both had one). */
   async linkSibling(id: string, siblingId: string) {
     if (id === siblingId) throw new BadRequestException("A student can't be their own sibling");

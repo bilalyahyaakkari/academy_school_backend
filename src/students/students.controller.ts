@@ -21,6 +21,8 @@ import {
   bulkDeleteSchema,
   changeGroupSchema,
   linkSiblingSchema,
+  linkFamilySchema,
+  type LinkFamilyDto,
   type ChangeGroupDto,
   type LinkSiblingDto,
   type StudentDto,
@@ -40,6 +42,18 @@ export class StudentsController {
     @Query("archived") archived?: "exclude" | "only" | "include",
   ) {
     return this.students.list({ q, groupId, archived });
+  }
+
+  /** Families page: existing families, same-phone suggestions, all students. */
+  @Get("families")
+  families() {
+    return this.students.familiesOverview();
+  }
+
+  /** Link several students as one family. */
+  @Post("families")
+  linkFamily(@Body(new ZodValidationPipe(linkFamilySchema)) body: LinkFamilyDto) {
+    return this.students.linkFamily(body.studentIds);
   }
 
   @Get(":id")
